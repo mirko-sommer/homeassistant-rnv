@@ -1,6 +1,6 @@
 [![GitHub Release][releases-shield]][releases]
 [![Maintainer][maintainer-shield]][maintainer]
-[![HACS Custom][hacs-shield]][hacs-url]
+[![HACS Default][marketplace-shield]][marketplace-url]
 [![GitHub Downloads][downloads]][downloads]
 
 <img src="images/icon@2x.png" alt="RNV Logo" width="150"/>
@@ -9,7 +9,7 @@
 
 # Home Assistant Rhein-Neckar-Verkehr (RNV) Integration
 
-This custom hacs-default integration adds support for real-time public transport departures from **Rhein-Neckar-Verkehr (RNV)** to Home Assistant, using the official [RNV OpenData GraphQL API](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsunternehmen/rnv/openrnv/start).
+This custom integration, available in the **Home Assistant Marketplace**, adds support for real-time public transport departures from **Rhein-Neckar-Verkehr (RNV)** to Home Assistant, using the official [RNV OpenData GraphQL API](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsunternehmen/rnv/openrnv/start).
 
 It allows you to monitor upcoming departures for RNV stations, with optional filtering by **platform** and **line**.  
 Each configured station is represented as a device with separate entities for the **next three departures**.
@@ -37,14 +37,15 @@ You will need to enter all of these values during setup of the integration in Ho
 
 
 ## Installation
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mirko-sommer&repository=homeassistant-rnv&category=integration)
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mirko-sommer&repository=homeassistant-rnv&category=integration)
 
-This integration is now available as a **default HACS repository**!
+This integration is available in the **Home Assistant Marketplace** (built into Home Assistant since 2026.11, replacing HACS).
 
-1. Install [HACS](https://hacs.xyz/) if you haven't already.
-2. In HACS, go to **Integrations**.
-3. Search for **RNV** and install the integration directly from the default list.
-4. Restart Home Assistant if prompted.
+1. Go to **Settings → Marketplace**.
+2. Search for **RNV** and select the integration.
+3. Click **Install**. The setup flow opens automatically afterwards (restart Home Assistant if prompted).
+
+> **Home Assistant older than 2026.11?** Install the integration via [HACS](https://hacs.xyz/) instead: in HACS search for **RNV** and install it from the default list. When you update to 2026.11 or newer, HACS is migrated to the Marketplace automatically and the integration stays installed.
 
 ## Configuration
 
@@ -308,7 +309,7 @@ based on the official [RNV OpenData Python Client](https://github.com/Rhein-Neck
 [maintainer-shield]: https://img.shields.io/badge/maintainer-mirko--sommer-blue.svg?style=for-the-badge
 [maintainer]: https://github.com/mirko-sommer
 
-[hacs-shield]: https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge
-[hacs-url]: https://github.com/mirko-sommer/homeassistant-rnv
+[marketplace-shield]: https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge
+[marketplace-url]: https://my.home-assistant.io/redirect/hacs_repository/?owner=mirko-sommer&repository=homeassistant-rnv&category=integration
 
 [downloads]: https://img.shields.io/github/downloads/mirko-sommer/homeassistant-rnv/total?style=for-the-badge
