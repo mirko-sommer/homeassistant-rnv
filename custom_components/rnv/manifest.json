@@ -1,6 +1,9 @@
 {
   "domain": "rnv",
   "name": "Rhein-Neckar-Verkehr (RNV)",
+  "categories": [
+    "vehicles_transport.public_transport"
+  ],
   "codeowners": [
     "@mirko-sommer"
   ],
@@ -10,7 +13,9 @@
   "homekit": {},
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/mirko-sommer/homeassistant-rnv/issues",
-  "requirements": ["beautifulsoup4"],
+  "requirements": [
+    "beautifulsoup4"
+  ],
   "ssdp": [],
   "version": "1.4.0",
   "zeroconf": []
