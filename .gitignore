@@ -1,3 +1,5 @@
 __pycache__/
 .DS_Store
 TODO.md
+release_notes.md
+custom_components/rnv/data/vehicles.json

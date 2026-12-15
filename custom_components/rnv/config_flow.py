@@ -13,7 +13,15 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
-from .const import CLIENT_API_URL, DOMAIN, OAUTH_URL_TEMPLATE
+from .const import (
+    CLIENT_API_URL,
+    CONF_DEPARTURE_LIST,
+    CONF_DEPARTURE_LIST_SIZE,
+    DEFAULT_DEPARTURE_LIST_SIZE,
+    DOMAIN,
+    MAX_DEPARTURE_LIST_SIZE,
+    OAUTH_URL_TEMPLATE,
+)
 from .data_hub_python_client.ClientFunctions import ClientFunctions
 from .station_data import StationDataHelper
 
@@ -444,6 +452,8 @@ class RnvOptionsFlowHandler(OptionsFlow):
         """
         self.stations = list(config_entry.options.get("stations", []))
         self.hass = None  # wird in async_step_init gesetzt
+        # Station from the add_station step, completed in the departure_list step
+        self._pending_station: dict[str, Any] | None = None
 
     async def async_step_init(self, user_input=None):
         """Initialize the options flow.
@@ -540,8 +550,8 @@ class RnvOptionsFlowHandler(OptionsFlow):
                     errors["base"] = "destination_label_filter_no_valid_regex"
                     
                 if not errors:
-                    self.stations.append(new_station)
-                    return await self.async_step_menu()
+                    self._pending_station = new_station
+                    return await self.async_step_departure_list()
 
         return self.async_show_form(
             step_id="add_station",
@@ -554,6 +564,44 @@ class RnvOptionsFlowHandler(OptionsFlow):
             }
             ),
             errors=errors,
+        )
+
+    async def async_step_departure_list(self, user_input=None):
+        """Handle the step to configure the optional departure list sensor.
+
+        Shown after a station was selected in the add_station step.
+
+        Args:
+            user_input: Optional user input with the departure list settings.
+
+        Returns:
+            The result of the next step in the options flow.
+        """
+        if self._pending_station is None:
+            return await self.async_step_menu()
+
+        if user_input is not None:
+            station = self._pending_station
+            station[CONF_DEPARTURE_LIST] = user_input.get(CONF_DEPARTURE_LIST, False)
+            station[CONF_DEPARTURE_LIST_SIZE] = user_input.get(
+                CONF_DEPARTURE_LIST_SIZE, DEFAULT_DEPARTURE_LIST_SIZE
+            )
+            self.stations.append(station)
+            self._pending_station = None
+            return await self.async_step_menu()
+
+        return self.async_show_form(
+            step_id="departure_list",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_DEPARTURE_LIST, default=False): bool,
+                    vol.Optional(
+                        CONF_DEPARTURE_LIST_SIZE, default=DEFAULT_DEPARTURE_LIST_SIZE
+                    ): vol.All(
+                        vol.Coerce(int), vol.Range(min=1, max=MAX_DEPARTURE_LIST_SIZE)
+                    ),
+                }
+            ),
         )
 
     async def async_step_remove_station(self, user_input=None):

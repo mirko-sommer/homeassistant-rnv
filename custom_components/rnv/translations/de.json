@@ -53,6 +53,14 @@
           "destination_label_filter": "Endstationsfilter (Regex, optional)"
         }
       },
+      "departure_list": {
+        "title": "Abfahrtsliste (optional)",
+        "description": "Optional einen Sensor anlegen, der die nächsten Abfahrten als Liste im Attribut „departures“ enthält, z. B. für Tabellen-Karten.\n\n⚠️ **Das ist aufwendig für die RNV-API:** Die API liefert pro Anfrage höchstens 50 Fahrten für die gesamte Haltestelle. Um die Liste zu füllen, braucht die Integration unter Umständen bis zu 5 Anfragen pro Minute statt einer, vor allem an stark frequentierten Haltestellen oder mit Linien-, Steig- oder Endstationsfilter. An stark frequentierten Haltestellen, vor allem mit Filtern, reichen auch diese Anfragen unter Umständen nicht aus, um die Liste zu füllen. Sie kann dann weniger Abfahrten enthalten als eingestellt. Nur aktivieren, wenn du sie brauchst, und die Anzahl der Abfahrten möglichst klein halten.",
+        "data": {
+          "departure_list": "Abfahrtslisten-Sensor anlegen",
+          "departure_list_size": "Anzahl Abfahrten in der Liste (1–50)"
+        }
+      },
       "remove_station": {
         "title": "Haltestelle entfernen",
         "description": "Wähle die Haltestelle aus, die entfernt werden soll.",

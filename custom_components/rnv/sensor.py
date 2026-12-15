@@ -22,22 +22,26 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import CLIENT_API_URL, OAUTH_URL_TEMPLATE
+from .const import (
+    CAPACITY_LEVELS,
+    CLIENT_API_URL,
+    CONF_DEPARTURE_LIST,
+    CONF_DEPARTURE_LIST_SIZE,
+    DEFAULT_DEPARTURE_LIST_SIZE,
+    OAUTH_URL_TEMPLATE,
+    RNV_DEPARTED_GRACE_SECONDS,
+    RNV_DEPARTURE_VALID_MINUTES,
+    SINGLE_SENSOR_DEPARTURES,
+    VEHICLE_CACHE_FILE,
+    VEHICLE_INFO_CACHE_HOURS,
+)
 from .coordinator import RNVCoordinator
 from .station_data import StationDataHelper
 
 _LOGGER = logging.getLogger(__name__)
 
-# Time window for valid departures (in minutes)
-RNV_DEPARTURE_VALID_MINUTES = 10
-# Vehicle info cache expiration (in hours)
-VEHICLE_INFO_CACHE_HOURS = 24
-
 # Global lock for vehicle table cache file operations
 _GLOBAL_VEHICLE_CACHE_LOCK = asyncio.Lock()
-
-# Vehicle cache file path (relative to component directory)
-VEHICLE_CACHE_FILE = "data/vehicles.json"
 
 # In-memory vehicle cache to avoid blocking file I/O
 _VEHICLE_CACHE: dict[str, dict[str, Any]] | None = None
@@ -237,33 +241,44 @@ class RNVBaseSensor(CoordinatorEntity[RNVCoordinator], RestoreEntity):
             journey["stops"] = filtered_stops
         return filtered_stops
 
-    def _extract_departure(self, index: int) -> str | None:
-        """Extract the ISO formatted departure time at the given index."""
+    def _station_attributes(self) -> dict[str, Any]:
+        """Return the station-level attributes shared by all departures."""
+        return {
+            "hafas_id": self._station_id,
+            "global_id": self._global_id,
+            "station_name": self._station_name,
+            "location": self._location,
+        }
+
+    def _build_departures(self) -> list[tuple[datetime, dict[str, Any]]] | None:
+        """Return upcoming departures matching this sensor's filters, sorted by time.
+
+        Each entry is (departure time, departure attributes). The departure time
+        is the realtime departure if known, else the planned one. Departures are
+        kept until RNV_DEPARTED_GRACE_SECONDS after they left. Returns None if
+        no coordinator data is available.
+        """
         try:
             elements = self.coordinator.data["data"]["station"]["journeys"]["elements"]
         except (KeyError, TypeError):
             return None
 
         now_utc = datetime.now(UTC)
-        # allow departures up to RNV_DEPARTURE_VALID_MINUTES minutes in the past to account for
-        # small clock skews or delays; anything older should be treated
-        # as past and not considered an upcoming departure
-        earliest_allowed = now_utc - timedelta(minutes=RNV_DEPARTURE_VALID_MINUTES)
-        departures = []
-
+        # The coordinator also fetches journeys whose planned time has passed
+        # (to keep delayed ones); drop those whose realtime departure has passed
+        earliest_allowed = now_utc - timedelta(seconds=RNV_DEPARTED_GRACE_SECONDS)
         language = (self.hass.config.language or "en").lower()
+        departures: list[tuple[datetime, dict[str, Any]]] = []
 
         for journey in elements:
             filtered_stops = self._get_desired_stops(journey)
-            
+            line = journey.get("line", {}).get("lineGroup", {}).get("label")
+            if self._line and line != self._line:
+                continue
+
             for stop in filtered_stops:
                 platform_label = stop.get("pole", {}).get("platform", {}).get("label")
-                line = journey.get("line", {}).get("lineGroup", {}).get("label")
-
                 if self._platform and platform_label != self._platform:
-                    continue
-
-                if self._line and line != self._line:
                     continue
 
                 dep_str = stop.get("realtimeDeparture", {}).get(
@@ -277,135 +292,102 @@ class RNVBaseSensor(CoordinatorEntity[RNVCoordinator], RestoreEntity):
                 except ValueError:
                     continue
 
-                # Check if destination label indicates cancellation
-                destination_label = stop.get("destinationLabel", "")
-                cancelled = journey.get("cancelled", False)
-                if destination_label.strip().lower() == "entfällt":
-                    cancelled = True
+                # include departures (cancelled ones too) that have not left yet
+                if dep_time < earliest_allowed:
+                    continue
 
-                # include departures that are in the future or within the
-                # allowed past window; always include cancelled services
-                if dep_time >= earliest_allowed or cancelled:
-                    departures.append(dep_time)
+                departures.append(
+                    (
+                        dep_time,
+                        self._departure_attributes(
+                            journey, stop, line, platform_label, dep_time, now_utc, language
+                        ),
+                    )
+                )
 
-        departures.sort()
-        if index is not None and index < len(departures):
-            return departures[index].isoformat()
+        departures.sort(key=lambda tup: tup[0])
+
+        # Trigger vehicle table fetch if expired
+        if departures and RNVBaseSensor._is_vehicle_table_expired():
+            self.hass.async_create_task(self._update_vehicle_table_cache())
+
+        return departures
+
+    def _departure_attributes(
+        self,
+        journey: dict[str, Any],
+        stop: dict[str, Any],
+        line: str | None,
+        platform_label: str | None,
+        dep_time: datetime,
+        now_utc: datetime,
+        language: str,
+    ) -> dict[str, Any]:
+        """Return the attributes of one departure (without station attributes)."""
+        # Check if destination label indicates cancellation
+        destination_label = stop.get("destinationLabel", "")
+        cancelled = journey.get("cancelled", False)
+        if destination_label.strip().lower() == "entfällt":
+            cancelled = True
+
+        loads = journey.get("loads") or [{}]
+        load_type_raw = loads[0].get("loadType")
+        load_ratio_raw = loads[0].get("ratio")
+        dep_local = dt_util.as_local(dep_time)
+
+        if cancelled:
+            until_display = "entfällt" if language.startswith("de") else "cancelled"
+        else:
+            diff_seconds = int((dep_time - now_utc).total_seconds())
+            minutes_remaining = max(0, diff_seconds // 60)
+            if minutes_remaining >= 60:
+                until_display = dep_local.strftime("%H:%M")
+            elif minutes_remaining > 0:
+                until_display = f"{minutes_remaining} min"
+            else:
+                until_display = "sofort" if language.startswith("de") else "now"
+
+        vehicle_number = journey.get("vehicles", [None])[0] if journey.get("vehicles") else None
+
+        # nextStops starts at this station, so the second entry is the next stop
+        next_stops = journey.get("nextStops") or []
+        next_stop = (
+            (next_stops[1].get("station") or {}).get("name")
+            if len(next_stops) > 1
+            else None
+        )
+
+        return {
+            "platform": platform_label,
+            "label": line,
+            "destination_filter": self._destination_label_filter or None,
+            "destination": stop.get("destinationLabel"),
+            "next_stop": next_stop,
+            "planned_time": stop.get("plannedDeparture", {}).get("isoString"),
+            "realtime_time": stop.get("realtimeDeparture", {}).get("isoString"),
+            "realtime_time_local": dep_local.strftime("%H:%M"),
+            "cancelled": cancelled,
+            "time_until_departure": until_display,
+            "load_ratio": f"{round(load_ratio_raw * 100)}%"
+            if isinstance(load_ratio_raw, (float, int))
+            else None,
+            "load_type": CAPACITY_LEVELS.get(load_type_raw),
+            "vehicle": vehicle_number,
+            "vehicle_info": RNVBaseSensor._get_vehicle_info(vehicle_number),
+        }
+
+    def _extract_departure(self, index: int) -> str | None:
+        """Extract the ISO formatted departure time at the given index."""
+        departures = self._build_departures()
+        if departures and index < len(departures):
+            return departures[index][0].isoformat()
         return None
 
     def _extract_journey_info(self, index: int) -> dict[str, Any] | None:
-        """Extract journey info with only realtime and planned times at given index."""
-        try:
-            elements = self.coordinator.data["data"]["station"]["journeys"]["elements"]
-        except (KeyError, TypeError):
-            return None
-
-        capacity_levels = {
-            "NA": "Nicht vorhanden",
-            "I": "I - empty - leer",
-            "II": "II - light - mittel-voll",
-            "III": "III - full - voll",
-        }
-        now_utc = datetime.now(UTC)
-        earliest_allowed = now_utc - timedelta(minutes=RNV_DEPARTURE_VALID_MINUTES)
-        journeys_info = []
-        language = (self.hass.config.language or "en").lower()
-
-        for journey in elements:
-            filtered_stops = self._get_desired_stops(journey)
-            for stop in filtered_stops:
-                platform_label = stop.get("pole", {}).get("platform", {}).get("label")
-                line = journey.get("line", {}).get("lineGroup", {}).get("label")
-
-                if self._platform and platform_label != self._platform:
-                    continue
-
-                if self._line and line != self._line:
-                    continue
-
-                dep_str = stop.get("realtimeDeparture", {}).get(
-                    "isoString"
-                ) or stop.get("plannedDeparture", {}).get("isoString")
-                if not dep_str:
-                    continue
-
-                try:
-                    dep_time = datetime.fromisoformat(dep_str)
-                except ValueError:
-                    continue
-
-                # Check if destination label indicates cancellation
-                destination_label = stop.get("destinationLabel", "")
-                cancelled = journey.get("cancelled", False)
-                if destination_label.strip().lower() == "entfällt":
-                    cancelled = True
-
-                # include departures that are in the future or within the
-                # allowed past window; always include cancelled services
-                if dep_time >= earliest_allowed or cancelled:
-                    loads = journey.get("loads", [{}])
-                    load_type_raw = loads[0].get("loadType")
-                    load_ratio_raw = loads[0].get("ratio")
-                    dep_local = dt_util.as_local(dep_time)
-
-                    if cancelled:
-                        until_display = (
-                            "entfällt" if language.startswith("de") else "cancelled"
-                        )
-                    else:
-                        diff_seconds = int((dep_time - now_utc).total_seconds())
-                        minutes_remaining = max(0, diff_seconds // 60)
-                        if minutes_remaining >= 60:
-                            until_display = dep_local.strftime("%H:%M")
-                        elif minutes_remaining > 0:
-                            until_display = f"{minutes_remaining} min"
-                        else:
-                            until_display = (
-                                "sofort" if language.startswith("de") else "now"
-                            )
-
-                    vehicle_number = journey.get("vehicles", [None])[0] if journey.get("vehicles") else None
-                    
-                    # Trigger table fetch if expired
-                    if RNVBaseSensor._is_vehicle_table_expired():
-                        self.hass.async_create_task(self._update_vehicle_table_cache())
-
-                    # Get vehicle info from cached table
-                    vehicle_info = RNVBaseSensor._get_vehicle_info(vehicle_number)
-                    
-                    journey_info = {
-                        "hafas_id": self._station_id,
-                        "global_id": self._global_id,
-                        "station_name": self._station_name,
-                        "location": self._location,
-                        "platform": platform_label,
-                        "label": journey.get("line", {})
-                        .get("lineGroup", {})
-                        .get("label"),
-                        "destination_filter": self._destination_label_filter if self._destination_label_filter else None,
-                        "destination": stop.get("destinationLabel"),
-                        "planned_time": stop.get("plannedDeparture", {}).get(
-                            "isoString"
-                        ),
-                        "realtime_time": stop.get("realtimeDeparture", {}).get(
-                            "isoString"
-                        ),
-                        "realtime_time_local": dep_local.strftime("%H:%M"),
-                        "cancelled": cancelled,
-                        "time_until_departure": until_display,
-                        "load_ratio": f"{round(load_ratio_raw * 100)}%"
-                        if isinstance(load_ratio_raw, (float, int))
-                        else None,
-                        "load_type": capacity_levels.get(load_type_raw),
-                        "vehicle": vehicle_number,
-                        "vehicle_info": vehicle_info,
-                    }
-                    journeys_info.append((dep_time, journey_info))
-
-        journeys_info.sort(key=lambda tup: tup[0])
-
-        if index is not None and index < len(journeys_info):
-            return journeys_info[index][1]
+        """Extract the attributes of the departure at the given index."""
+        departures = self._build_departures()
+        if departures and index < len(departures):
+            return {**self._station_attributes(), **departures[index][1]}
         return None
     
     @staticmethod
@@ -648,6 +630,73 @@ class RNVNextNextNextDepartureSensor(RNVBaseSensor):
         """Return extra state attributes for the third departure sensor."""
         return self._current_attrs_for_index(2)
 
+class RNVDepartureListSensor(RNVBaseSensor):
+    """Sensor entity listing the upcoming RNV departures.
+
+    The state is the number of listed departures. The departures themselves are
+    in the ``departures`` attribute (e.g. for table cards), which is excluded
+    from the recorder to keep the database small.
+    """
+
+    _attr_device_class = None
+    _attr_icon = "mdi:format-list-bulleted"
+    _unrecorded_attributes = frozenset({"departures"})
+
+    def __init__(
+        self,
+        coordinator: RNVCoordinator,
+        station_id: str,
+        platform: str,
+        line: str,
+        destination_label_filter: str,
+        list_size: int,
+    ) -> None:
+        """Initialize the departure list sensor."""
+        super().__init__(
+            coordinator,
+            station_id,
+            platform,
+            line,
+            destination_label_filter,
+            departure_index=0,
+        )
+        self._list_size = list_size
+
+    @property
+    def name(self) -> str:
+        """Return the name of the sensor."""
+        return "Departures"
+
+    @property
+    def unique_id(self) -> str:
+        """Return the unique ID for the departure list sensor."""
+        return self._unique_base_id() + "_departures"
+
+    @property
+    def available(self) -> bool:
+        """Return True if departure data is available."""
+        return self._build_departures() is not None
+
+    @property
+    def state(self) -> int | None:
+        """Return the number of listed departures."""
+        departures = self._build_departures()
+        if departures is None:
+            return None
+        return min(len(departures), self._list_size)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the station attributes and the list of upcoming departures."""
+        departures = self._build_departures()
+        if departures is None:
+            return None
+        return {
+            **self._station_attributes(),
+            "departures": [attrs for _, attrs in departures[: self._list_size]],
+        }
+
+
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
     """Set up RNV departure sensors from a config entry.
 
@@ -683,6 +732,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
         platform = station.get("platform", "")
         line = station.get("line", "")
         destination_label_filter = station.get("destination_label_filter", "") 
+        # Optional departure list sensor (off for stations added before it existed)
+        list_enabled = station.get(CONF_DEPARTURE_LIST, False)
+        list_size = int(
+            station.get(CONF_DEPARTURE_LIST_SIZE, DEFAULT_DEPARTURE_LIST_SIZE)
+        )
 
         coordinator = RNVCoordinator(
             hass,
@@ -692,6 +746,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
             platform,
             line,
             entry,
+            destination_label_filter,
+            min_departures=max(SINGLE_SENSOR_DEPARTURES, list_size)
+            if list_enabled
+            else SINGLE_SENSOR_DEPARTURES,
         )
         # Do not await coordinator.async_refresh() here; let it fetch in the background
 
@@ -725,6 +783,17 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
                 departure_index=2,
             )
         )
+        if list_enabled:
+            entities.append(
+                RNVDepartureListSensor(
+                    coordinator,
+                    station_id,
+                    platform,
+                    line,
+                    destination_label_filter,
+                    list_size,
+                )
+            )
 
 
     async_add_entities(entities)

@@ -11,8 +11,10 @@
 
 This custom integration, available in the **Home Assistant Marketplace**, adds support for real-time public transport departures from **Rhein-Neckar-Verkehr (RNV)** to Home Assistant, using the official [RNV OpenData GraphQL API](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsunternehmen/rnv/openrnv/start).
 
-It allows you to monitor upcoming departures for RNV stations, with optional filtering by **platform** and **line**.  
-Each configured station is represented as a device with separate entities for the **next three departures**.
+It allows you to monitor upcoming departures for RNV stations, with optional filtering by **platform**, **line** and **destination**.  
+Each configured station is represented as a device with separate entities for the **next three departures**. Optionally, a **departure list** sensor can be added that contains many upcoming departures in one entity (see [Sensors](#sensors)).
+
+Departures are based on realtime data: a delayed bus or tram stays in the sensors until it actually departs, not just until its scheduled time.
 
 If you find this integration useful, I’d really appreciate a ⭐️. It helps others discover it!
 
@@ -81,6 +83,17 @@ The station ID (hafasId) can be found in a json file [here](https://www.opendata
 | `line`       | string | Optional specific line to monitor at the station (e.g. "33", "24", ...). | No       | (empty) |
 | `destination_filter` | string | Optional parameter to filter destinations | No | (empty, filtering nothing) |
 
+After selecting the station, a second page lets you enable the optional **departure list** sensor for this station:
+
+| Field        | Type   | Description                                      | Required | Default |
+|--------------|--------|-------------------------------------------------|----------|---------|
+| `departure_list` | boolean | Create a sensor with the upcoming departures as a list (see [Departure list sensor](#departure-list-sensor-optional)). | No | off |
+| `departure_list_size` | integer | Number of departures in the list (1–50). Only used if the departure list sensor is enabled. | No | 25 |
+
+> ⚠️ **The departure list is expensive for the RNV API.** The API returns at most 50 journeys per request for the whole station. To fill the list, the integration may need up to 5 requests per minute instead of 1, especially at busy stations or with line, platform or destination filters. At busy stations, especially with filters, even these requests may not be enough, so the list can contain fewer departures than configured. Only enable it if you need it, and keep the number of departures as low as possible.
+
+The settings of a station cannot be edited later. To change them, remove the station and add it again.
+
 ##### **Destination Filter:**  
 The destination filter needs to be a regular expression, in the simplest case just the name of the destination. This can be `Bismarckplatz` for example. You can choose more complex rules such as filtering out destinations `^((?!Bismarckplatz).)*$`, which might be beneficial depending on your needs.
 
@@ -94,6 +107,40 @@ Select a station from your saved list to remove it (this also deletes associated
 
 #### **Save and exit:**  
 Apply your changes and close the options menu.
+
+## Sensors
+
+Each configured station (with its platform, line and destination filter) is a device with the following entities.
+
+### Next, second and third departure
+
+The state is the departure time (realtime if available, otherwise scheduled). A departure stays in these sensors until 15 seconds after its realtime departure time, so delayed departures are still shown after their scheduled time has passed.
+
+Attributes:
+
+| Attribute | Description |
+|-----------|-------------|
+| `hafas_id`, `global_id`, `station_name`, `location` | Station information |
+| `label` | Line (e.g. "5", "26") |
+| `platform` | Platform (e.g. "A", "B") |
+| `destination` | Final destination of the journey |
+| `next_stop` | Next stop after this station, useful to tell the direction |
+| `planned_time`, `realtime_time` | Scheduled and realtime departure (ISO, UTC) |
+| `realtime_time_local` | Departure time in local time (HH:MM) |
+| `time_until_departure` | e.g. "5 min", "sofort"/"now", or the time if 60 minutes or more away |
+| `cancelled` | `true` if the departure is cancelled ("entfällt"/"cancelled" in `time_until_departure`) |
+| `load_ratio`, `load_type` | Expected occupancy |
+| `vehicle`, `vehicle_info` | Vehicle number and, for trams, additional vehicle information |
+| `destination_filter` | The configured destination filter, if any |
+
+### Departure list sensor (optional)
+
+If enabled for a station (see [Add a station](#add-a-station)), an additional **Departures** sensor is created:
+
+- **State:** number of departures in the list.
+- **Attributes:** the station information (`hafas_id`, `global_id`, `station_name`, `location`) and `departures`, a list of the upcoming departures. Each entry has the same departure attributes as the sensors above (`label`, `platform`, `destination`, `next_stop`, `time_until_departure`, …).
+
+The list is meant for cards that show or filter many departures, e.g. a markdown card (see [example below](#example-departure-list-card)) or [flex-table-card](https://github.com/custom-cards/flex-table-card). The `departures` attribute is not stored in the recorder history, so it does not grow your database.
 
 ## Re-Authentication (update API credentials)
 
@@ -174,6 +221,46 @@ content: |
           <td colspan="5" align="center">No data available</td>
         </tr>
       {%- endif %}
+    {%- endfor %}
+  </table>
+```
+
+</details>
+
+### Example Departure List Card
+With the [departure list sensor](#departure-list-sensor-optional) enabled, a markdown card can show and filter many departures at once. This example shows trams and buses leaving within the next 60 minutes whose next stop is Bismarckplatz. Change the sensor name and the filters to your needs:
+
+<details>
+<summary>Click here to see the markdown card code</summary>
+
+```yaml
+type: markdown
+content: |
+  <h3>🚏 Departures towards Bismarckplatz</h3>
+
+  {% set departures = state_attr('sensor.rnv_station_XXXX_departures', 'departures') or [] %}
+  {% set limit = (now() + timedelta(minutes=60)) | as_timestamp %}
+
+  <table border="1" width="100%" cellspacing="0" cellpadding="4">
+    <tr>
+      <th align="center">Line</th>
+      <th align="center">Destination</th>
+      <th align="center">Departure</th>
+      <th align="center">Platform</th>
+    </tr>
+    {%- for d in departures
+         if d.next_stop == 'Bismarckplatz'
+         and ((d.realtime_time or d.planned_time) | as_timestamp) < limit %}
+      <tr>
+        <td align="center">{{ d.label }}</td>
+        <td align="center">{{ d.destination }}</td>
+        <td align="center">{{ d.time_until_departure }}</td>
+        <td align="center">{{ d.platform }}</td>
+      </tr>
+    {%- else %}
+      <tr>
+        <td colspan="4" align="center">No matching departures</td>
+      </tr>
     {%- endfor %}
   </table>
 ```

@@ -53,6 +53,14 @@
           "destination_label_filter": "Destination Filter (regex, optional)"
         }
       },
+      "departure_list": {
+        "title": "Departure list (optional)",
+        "description": "Optionally add a sensor with the upcoming departures as a list in its \"departures\" attribute, e.g. for table cards.\n\n⚠️ **This is expensive for the RNV API:** the API returns at most 50 journeys per request for the whole station. To fill the list, the integration may need up to 5 requests per minute instead of 1, especially at busy stations or with line, platform or destination filters. At busy stations, especially with filters, even these requests may not be enough to fill the list, so it can contain fewer departures than configured. Only enable it if you need it, and keep the number of departures as low as possible.",
+        "data": {
+          "departure_list": "Create departure list sensor",
+          "departure_list_size": "Number of departures in the list (1–50)"
+        }
+      },
       "remove_station": {
         "title": "Remove a Station",
         "description": "Select the station you want to remove from the list.",
